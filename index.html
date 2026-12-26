@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Golden rose bouquet</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; font-family: system-ui, sans-serif; }
+  canvas { display: block; touch-action: none; }
+  #ui { position: fixed; left: 12px; top: 12px; z-index: 2; }
+  button { background: #1a140c; color: #ffd98a; border: 1px solid #5c4628; border-radius: 8px; padding: 7px 12px; font-size: 13px; cursor: pointer; transition: border-color .2s, background .2s; }
+  button:hover { background: #241b10; border-color: #8a6a3a; }
+  button:active { transform: translateY(1px); }
+</style>
+<script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/" } }</script>
+</head>
+<body>
+<div id="ui"><button id="replay">🌸 Grow it again</button></div>
+<script type="module">
+// Rose bouquet + baby's breath on a black mirror stage.
+// 0–4s grow from the floor · 3.5–7.5s bloom bottom→top · then a very slow 360° turn. Drag = look around, scroll/pinch = zoom.
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { Reflector } from 'three/addons/objects/Reflector.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+// ---------------------------------------------------------------- settings
+const LIGHT_COLOUR = 0xffc98a;
+const BLOOM_START = 3.5, BLOOM_END = 7.5;
+const SPIN_PERIOD = 55;                 // seconds for one full 360° turn
+const ROSE_COLOURS = [0xe8517d, 0xf27a9c, 0xdc3a68, 0xf59db8, 0xc92c5c];
+const GYP_COLOURS = [0xffffff, 0xfff6e6, 0xffe9c4, 0xffdca0, 0xfff0f5];
+const N_FLY_PETALS = 52, N_DUST = 260;
+
+const isMobile = innerWidth < 820 || matchMedia('(pointer: coarse)').matches;
+const pixelRatio = () => Math.min(devicePixelRatio, innerWidth < 820 || matchMedia('(pointer: coarse)').matches ? 1.5 : 2);
+
+// deterministic random so every replay is identical
+let seed = 20240607; const rand = () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+const clamp01 = x => Math.min(1, Math.max(0, x));
+const smooth = x => x * x * (3 - 2 * x);
+const easeOutCubic = x => 1 - Math.pow(1 - x, 3);
+const easeInOut = x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+const easeOutBack = (x, c = 1.4) => 1 + (c + 1) * Math.pow(x - 1, 3) + c * Math.pow(x - 1, 2);
+
+// ---------------------------------------------------------------- renderer / scene
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(pixelRatio()); renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.1;
+renderer.localClippingEnabled = true;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x000000);
+const camera = new THREE.PerspectiveCamera(35, innerWidth / innerHeight, 0.05, 100);
+const TARGET = new THREE.Vector3(0, 1.5, 0);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.copy(TARGET); controls.enableDamping = true; controls.enablePan = false;
+controls.minDistance = 2.5; controls.maxDistance = 14; controls.maxPolarAngle = Math.PI * 0.495;
+let userMoved = false; controls.addEventListener('start', () => { userMoved = true; });
+function fitDistance() {
+  const th = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+  return Math.max(5.4, 3.7 / th, 3.2 / (th * camera.aspect));
+}
+function placeCamera() { camera.position.copy(TARGET).add(new THREE.Vector3(0, 0.22, 1).normalize().multiplyScalar(fitDistance())); }
+placeCamera(); controls.update();
+
+const composer = new EffectComposer(renderer);
+composer.setPixelRatio(pixelRatio());
+composer.addPass(new RenderPass(scene, camera));
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.45, 0.5, 0.78));
+composer.addPass(new OutputPass());
+composer.setSize(innerWidth, innerHeight);
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setPixelRatio(pixelRatio()); composer.setPixelRatio(pixelRatio());
+  renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight);
+  if (!userMoved) { placeCamera(); controls.update(); }
+});
+
+// warm golden rim light from the left + a dim cool fill
+const sun = new THREE.DirectionalLight(LIGHT_COLOUR, 2.6); sun.position.set(-5, 2.5, 1.5); scene.add(sun);
+scene.add(new THREE.HemisphereLight(0x9fb4e8, 0x000000, 0.5));
+
+// glossy black mirror floor (y = 0) with a semi-transparent dark veil so the reflection fades
+const mirror = new Reflector(new THREE.CircleGeometry(8, 64), {
+  textureWidth: isMobile ? 512 : 1024, textureHeight: isMobile ? 512 : 1024, color: 0x777777, multisample: isMobile ? 0 : 4 });
+mirror.rotation.x = -Math.PI / 2; scene.add(mirror);
+const veil = new THREE.Mesh(new THREE.CircleGeometry(8, 64), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.45 }));
+veil.rotation.x = -Math.PI / 2; veil.position.y = 0.002; scene.add(veil);
+
+const bouquet = new THREE.Group(); scene.add(bouquet);
+
+// ---------------------------------------------------------------- stems (one merged mesh, grown in the shader)
+const stemU = { uTime: { value: 0 } };
+const stemMat = new THREE.MeshStandardMaterial({ roughness: 0.6, vertexColors: true });
+stemMat.onBeforeCompile = s => {
+  s.uniforms.uTime = stemU.uTime;
+  s.vertexShader = s.vertexShader
+    .replace('#include <common>', '#include <common>\nattribute vec3 aGrow; varying float vAlong; varying float vK; uniform float uTime;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvAlong = aGrow.x; vK = clamp((uTime - aGrow.y) / aGrow.z, 0.0, 1.0);');
+  s.fragmentShader = s.fragmentShader
+    .replace('#include <common>', '#include <common>\nvarying float vAlong; varying float vK;')
+    .replace('void main() {', 'void main() {\n  float e = 1.0 - pow(1.0 - vK, 2.0);\n  if (vK <= 0.0 || vAlong > e * 1.0001) discard;');
+};
+const stemGeos = [];
+function addStem(points, radius, start, dur, color, tubSeg = 40, radSeg = 5) {
+  const path = new THREE.CatmullRomCurve3(points);
+  const g = new THREE.TubeGeometry(path, tubSeg, radius, radSeg, false);
+  const n = g.attributes.position.count, grow = new Float32Array(n * 3), col = new Float32Array(n * 3), c = new THREE.Color(color);
+  for (let i = 0; i <= tubSeg; i++) for (let j = 0; j <= radSeg; j++) { const k = (i * (radSeg + 1) + j) * 3; grow[k] = i / tubSeg; grow[k + 1] = start; grow[k + 2] = dur; col[k] = c.r; col[k + 1] = c.g; col[k + 2] = c.b; }
+  g.setAttribute('aGrow', new THREE.BufferAttribute(grow, 3)); g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  stemGeos.push(g); return path;
+}
+
+// ---------------------------------------------------------------- petal / leaf shapes
+function petalGeo(su, sv, bulge, curl, ripple) {
+  const g = new THREE.PlaneGeometry(1, 1, su, sv), p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const u = p.getX(i) * 2, v = p.getY(i) + 0.5;
+    const wd = v < 0.55 ? 0.55 + 0.45 * (v / 0.55) : Math.sqrt(Math.max(0, 1 - Math.pow((v - 0.55) / 0.45, 2)));
+    p.setXYZ(i, u * 0.5 * wd, v, bulge * (1 - u * u) * Math.min(1, wd + 0.2) + curl * v * v + ripple * Math.sin(u * 4 + v * 3) * v * v);
+  }
+  g.computeVertexNormals(); return g;
+}
+function leafGeo() {
+  const g = new THREE.PlaneGeometry(1, 1, 4, 10), p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const u = p.getX(i) * 2, v = p.getY(i) + 0.5, hw = 0.16 * Math.pow(Math.sin(Math.PI * Math.pow(v, 0.8)), 0.9);
+    p.setXYZ(i, u * hw, v, 0.55 * Math.abs(u) * hw + 0.28 * v * v);
+  }
+  g.computeVertexNormals(); return g;
+}
+
+// ---------------------------------------------------------------- roses
+const BASE = new THREE.Vector3(0, 0.9, 0), Y = new THREE.Vector3(0, 1, 0), X = new THREE.Vector3(1, 0, 0), Z = new THREE.Vector3(0, 0, 1);
+const LAYERS = [3, 4, 5, 6, 7, 8];
+const roses = []; let petalCount = 0;
+function addRose(x, y, z, s, colour) {
+  const pos = new THREE.Vector3(x, y, z), dir = pos.clone().sub(BASE).normalize();
+  const q = new THREE.Quaternion().setFromUnitVectors(Y, dir);
+  const bx = (rand() - .5) * 0.1, bz = (rand() - .5) * 0.1;
+  const path = addStem([new THREE.Vector3(bx, 0, bz), new THREE.Vector3(bx * .5, 0.5, bz * .5),
+    new THREE.Vector3(pos.x * .45, 0.5 + (pos.y - 0.5) * .45, pos.z * .45), pos.clone().addScaledVector(dir, -0.4 * s)],
+    0.022, 0.15 + rand() * 0.25, 0, 0x3d7a3f, 56, 6);
+  const dur = 0.9 + path.getLength() * 0.6, start = stemGeos[stemGeos.length - 1].attributes.aGrow.array[1];
+  const ga = stemGeos[stemGeos.length - 1].attributes.aGrow.array; for (let i = 2; i < ga.length; i += 3) ga[i] = dur;
+  const end = start + dur, ny = clamp01((y - 1.7) / 0.8);
+  const petals = [];
+  LAYERS.forEach((count, L) => { for (let n = 0; n < count; n++) petals.push({
+    L, phi: n / count * Math.PI * 2 + L * 0.9 + rand() * 0.35, h: 0.45 + 0.1 * L + rand() * 0.05, w: 0.85 + 0.1 * L + rand() * 0.1,
+    r0: 0.03 + 0.065 * L, y0: -0.025 * L, aClose: 0.03 + 0.035 * L, aOpen: 0.12 + 0.25 * L + (rand() - .5) * 0.2,
+    delay: 0.4 * (5 - L) / 5 + rand() * 0.05, idx: petalCount++, qY: new THREE.Quaternion() }); });
+  petals.forEach(p => p.qY.setFromAxisAngle(Y, p.phi));
+  roses.push({ pos, q, s, colour, petals, budStart: end - 0.3, openStart: BLOOM_START + 2.4 * ny, openDur: 1.6 });
+}
+addRose(0, 2.45, 0, 0.36, ROSE_COLOURS[0]);
+for (let i = 0; i < 5; i++) { const a = i / 5 * Math.PI * 2 + 0.3; addRose(Math.cos(a) * 0.55, 2.2 + (rand() - .5) * 0.1, Math.sin(a) * 0.55, 0.32 + rand() * 0.03, ROSE_COLOURS[(i + 1) % 5]); }
+for (let i = 0; i < 6; i++) { const a = i / 6 * Math.PI * 2 + 0.9; addRose(Math.cos(a) * 0.95, 1.85 + (rand() - .5) * 0.1, Math.sin(a) * 0.95, 0.29 + rand() * 0.03, ROSE_COLOURS[(i * 2 + 2) % 5]); }
+
+const petalMesh = new THREE.InstancedMesh(petalGeo(6, 8, 0.22, 0.3, 0.03),
+  new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5, side: THREE.DoubleSide, emissive: 0x2a0814, emissiveIntensity: 0.6 }), petalCount);
+petalMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); petalMesh.frustumCulled = false; bouquet.add(petalMesh);
+roses.forEach(r => r.petals.forEach(p => petalMesh.setColorAt(p.idx, new THREE.Color(r.colour).multiplyScalar(0.7 + 0.07 * p.L))));
+const calyxMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.3, 10, 8), new THREE.MeshStandardMaterial({ color: 0x2f6b3a, roughness: 0.7 }), roses.length);
+calyxMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); calyxMesh.frustumCulled = false; bouquet.add(calyxMesh);
+
+// ---------------------------------------------------------------- baby's breath
+const NB = 18, flowers = [];
+const gypPetal = new THREE.Shape(); for (let i = 0; i <= 50; i++) { const a = i / 50 * Math.PI * 2, r = 0.5 + 0.5 * Math.abs(Math.cos(a * 2.5)); gypPetal.lineTo(Math.cos(a) * r, Math.sin(a) * r); }
+const gypGeo = new THREE.ShapeGeometry(gypPetal); gypGeo.scale(0.028, 0.028, 0.028);
+for (let b = 0; b < NB; b++) {
+  const a = b * 2.399 + rand() * 0.3, r = 0.2 + (b % 3) * 0.4 + rand() * 0.25, ca = Math.cos(a), sa = Math.sin(a);
+  const tipY = 1.85 + 1.0 * Math.cos(Math.min(1, r / 1.45) * Math.PI / 2) + (rand() - .5) * 0.2;
+  const tip = new THREE.Vector3(ca * r, tipY, sa * r);
+  const mStart = 0.4 + rand() * 0.8, mDur = 1.6 + rand() * 0.6;
+  const main = addStem([new THREE.Vector3((rand() - .5) * 0.06, 0, (rand() - .5) * 0.06), new THREE.Vector3(ca * r * .15, 0.7, sa * r * .15),
+    new THREE.Vector3(ca * r * .45, 1.5, sa * r * .45), new THREE.Vector3(ca * r * .8, (1.5 + tipY) / 2 + 0.15, sa * r * .8), tip], 0.006, mStart, mDur, 0x86b062, 44, 4);
+  for (let k = 0; k < 4; k++) {
+    const p0 = main.getPoint(0.78 + 0.05 * k), end = tip.clone().add(new THREE.Vector3((rand() - .5) * 0.34, rand() * 0.16, (rand() - .5) * 0.34));
+    const tStart = mStart + mDur * 0.55, tDur = 0.7;
+    const twig = addStem([p0, p0.clone().lerp(end, 0.5).add(new THREE.Vector3(0, 0.03, 0)), end], 0.0032, tStart, tDur, 0x86b062, 14, 4);
+    for (let f = 0; f < 14; f++) {
+      const p = f < 4 ? twig.getPoint(0.55 + 0.45 * rand()).add(new THREE.Vector3().randomDirection().multiplyScalar(0.03)) : end.clone().add(new THREE.Vector3().randomDirection().multiplyScalar(rand() * 0.09));
+      const ny = clamp01((p.y - 1.5) / 1.5);
+      flowers.push({ p, s: 0.7 + rand() * 0.6, bud: tStart + tDur, open: BLOOM_START + 3.2 * ny + rand() * 0.25, dur: 0.45,
+        q: new THREE.Quaternion().setFromEuler(new THREE.Euler(rand() * 6, rand() * 6, rand() * 6)), c: GYP_COLOURS[Math.floor(rand() * GYP_COLOURS.length)] });
+    }
+  }
+}
+const gypMesh = new THREE.InstancedMesh(gypGeo, new THREE.MeshStandardMaterial({ roughness: 0.55, side: THREE.DoubleSide, emissive: 0x2a1f10, emissiveIntensity: 0.8 }), flowers.length);
+gypMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); gypMesh.frustumCulled = false; bouquet.add(gypMesh);
+flowers.forEach((f, i) => gypMesh.setColorAt(i, new THREE.Color(f.c)));
+
+const stemMesh = new THREE.Mesh(mergeGeometries(stemGeos, false), stemMat); stemMesh.frustumCulled = false; bouquet.add(stemMesh);
+
+// ---------------------------------------------------------------- leaves
+const leaves = [];
+function addLeaf(pos, dir, len) {
+  dir.normalize();
+  const aim = new THREE.Quaternion().setFromUnitVectors(Y, dir), zp = Z.clone().applyQuaternion(aim);
+  const down = new THREE.Vector3(0, -1, 0), target = down.sub(dir.clone().multiplyScalar(dir.dot(down))).normalize();
+  const ang = Math.atan2(dir.dot(zp.clone().cross(target)), zp.dot(target)) + (rand() - .5) * 0.7;
+  const q = new THREE.Quaternion().setFromAxisAngle(dir, ang).multiply(aim);
+  leaves.push({ pos, q, len, start: 1.2 + 1.6 * clamp01((pos.y - 1.3) / 0.9) + rand() * 0.2, dur: 0.9 });
+}
+for (let i = 0; i < 26; i++) { const a = i * 2.399 + rand() * .3, r = 0.45 + rand() * 0.5; addLeaf(new THREE.Vector3(Math.cos(a) * r, 1.35 + rand() * 0.5, Math.sin(a) * r), new THREE.Vector3(Math.cos(a), 0.55 + rand() * 0.5, Math.sin(a)), 0.5 + rand() * 0.3); }
+for (let i = 0; i < 14; i++) { const a = i * 2.399 + 1, r = 0.25 + rand() * 0.4; addLeaf(new THREE.Vector3(Math.cos(a) * r, 1.85 + rand() * 0.5, Math.sin(a) * r), new THREE.Vector3(Math.cos(a) * 0.8, 0.9, Math.sin(a) * 0.8), 0.35 + rand() * 0.15); }
+const LEAF_COLOURS = [0x2b6334, 0x3b7d45, 0x24542e];
+const leafMesh = new THREE.InstancedMesh(leafGeo(), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55, side: THREE.DoubleSide, emissive: 0x041006 }), leaves.length);
+leafMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); leafMesh.frustumCulled = false; bouquet.add(leafMesh);
+leaves.forEach((l, i) => leafMesh.setColorAt(i, new THREE.Color(LEAF_COLOURS[i % 3])));
+
+// ---------------------------------------------------------------- wrapping paper (pleated cone) + ribbon
+const clipPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
+const profile = y => y < 0.5 ? 0.09 + 0.04 * (y - 0.12) / 0.38 : 0.13 + 0.82 * Math.pow((y - 0.5) / 1.05, 1.25);
+function wrapper({ yTop, hem, folds, phase, rScale, color }) {
+  const NU = 120, NV = 28, pos = [], idx = [], yb = 0.12;
+  for (let j = 0; j <= NV; j++) { const v = j / NV; for (let i = 0; i <= NU; i++) {
+    const th = i / NU * Math.PI * 2, c = Math.cos(folds * th + phase);
+    const top = yTop + hem * (0.5 + 0.5 * c), y = yb + (top - yb) * v;
+    const r = profile(y) * rScale * (1 + (0.015 + 0.09 * Math.pow(v, 1.2)) * c) + 0.06 * Math.pow(v, 6);
+    pos.push(r * Math.cos(th), y, r * Math.sin(th)); } }
+  for (let j = 0; j < NV; j++) for (let i = 0; i < NU; i++) { const a = j * (NU + 1) + i, b = a + 1, c = a + NU + 1, d = c + 1; idx.push(a, c, b, b, c, d); }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
+  const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color, roughness: 0.65, side: THREE.DoubleSide, clippingPlanes: [clipPlane], emissive: 0x4a3a28 }));
+  bouquet.add(m); return m;
+}
+wrapper({ yTop: 1.68, hem: 0.1, folds: 7, phase: 1.0, rScale: 1.0, color: 0xc9788e });   // dusty-rose lining
+wrapper({ yTop: 1.52, hem: 0.1, folds: 10, phase: 0, rScale: 1.05, color: 0xefe3d0 });   // cream outer sheet
+
+const ribbon = new THREE.Group(); ribbon.position.set(0, 0.5, 0); bouquet.add(ribbon);
+const satin = new THREE.MeshStandardMaterial({ color: 0xf3e3c3, roughness: 0.35, metalness: 0.3, side: THREE.DoubleSide, emissive: 0x1a1408 });
+const band = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.165, 0.07, 32, 1, true), satin); ribbon.add(band);
+const knotGroup = new THREE.Group(); knotGroup.position.set(0, 0, 0.175); ribbon.add(knotGroup);
+const loopGeo = new THREE.TorusGeometry(0.1, 0.016, 8, 28);
+[-1, 1].forEach(sd => { const l = new THREE.Mesh(loopGeo, satin); l.position.set(sd * 0.12, 0.01, 0); l.rotation.z = sd * -0.25; l.scale.set(1.3, 0.8, 0.5); knotGroup.add(l); });
+[-1, 1].forEach(sd => {
+  const sh = new THREE.Shape(); sh.moveTo(-0.03, 0); sh.lineTo(0.03, 0); sh.lineTo(0.035, -0.3); sh.lineTo(0, -0.26); sh.lineTo(-0.035, -0.3); sh.closePath();
+  const t = new THREE.Mesh(new THREE.ExtrudeGeometry(sh, { depth: 0.006, bevelEnabled: false }), satin); t.position.set(sd * 0.03, -0.02, -0.01); t.rotation.z = sd * 0.16; knotGroup.add(t);
+});
+knotGroup.add(new THREE.Mesh(new THREE.SphereGeometry(0.04, 12, 10), satin));
+
+// ---------------------------------------------------------------- flying petals + golden dust (scene level, not spun with the bouquet)
+const flyGeo = petalGeo(4, 6, 0.25, 0.5, 0);
+const flyMesh = new THREE.InstancedMesh(flyGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5, side: THREE.DoubleSide, emissive: 0x3a0f1c, emissiveIntensity: 0.7 }), N_FLY_PETALS);
+flyMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); flyMesh.frustumCulled = false; scene.add(flyMesh);
+const fly = [];
+for (let i = 0; i < N_FLY_PETALS; i++) {
+  const y0 = 0.1 + rand() * 1.1, vy = 0.12 + rand() * 0.13;
+  fly.push({ born: BLOOM_START + 0.5 + rand() * 5, y0, vy, life: (3.8 - y0) / vy, th0: rand() * Math.PI * 2, w: (0.12 + rand() * 0.18) * (rand() < 0.75 ? 1 : -1),
+    r0: 1.5 + rand() * 1.0, ph: rand() * 6.28, sz: 0.8 + rand() * 0.5, sp: new THREE.Vector3(0.6 + rand() * 1.2, 0.6 + rand() * 1.2, 0.6 + rand() * 1.2), e0: new THREE.Vector3(rand() * 6, rand() * 6, rand() * 6) });
+  flyMesh.setColorAt(i, new THREE.Color(ROSE_COLOURS[i % 5]).lerp(new THREE.Color(0xffffff), rand() * 0.25));
+}
+const dustPos = new Float32Array(N_DUST * 3), dustCol = new Float32Array(N_DUST * 3), dust = [];
+for (let i = 0; i < N_DUST; i++) dust.push({ a: rand() * 6.28, r: 0.2 + Math.pow(rand(), 0.7) * 2.6, y0: rand() * 3.8, v: 0.04 + rand() * 0.1, w: (rand() - .5) * 0.2, ph: rand() * 6.28 });
+const dustGeo = new THREE.BufferGeometry(); dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3)); dustGeo.setAttribute('color', new THREE.BufferAttribute(dustCol, 3));
+const dot = document.createElement('canvas'); dot.width = dot.height = 32; const dx = dot.getContext('2d'), dg = dx.createRadialGradient(16, 16, 0, 16, 16, 16);
+dg.addColorStop(0, 'rgba(255,220,150,1)'); dg.addColorStop(1, 'rgba(255,170,60,0)'); dx.fillStyle = dg; dx.fillRect(0, 0, 32, 32);
+const dustPts = new THREE.Points(dustGeo, new THREE.PointsMaterial({ size: 0.04, map: new THREE.CanvasTexture(dot), vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+dustPts.frustumCulled = false; scene.add(dustPts);
+
+// ---------------------------------------------------------------- animation
+const m = new THREE.Matrix4(), rm = new THREE.Matrix4(), pm = new THREE.Matrix4(), q = new THREE.Quaternion(), qa = new THREE.Quaternion(), e = new THREE.Euler();
+const v1 = new THREE.Vector3(), v2 = new THREE.Vector3(), ONE = new THREE.Vector3(1, 1, 1);
+
+function updateGrowth(t) {
+  stemU.uTime.value = t;
+  clipPlane.constant = 0.05 + 1.95 * easeInOut(clamp01((t - 0.8) / 2.8));
+  const rk = clamp01((t - 2.6) / 1.0); ribbon.visible = rk > 0; ribbon.scale.setScalar(Math.max(1e-4, easeOutBack(rk)));
+
+  leaves.forEach((l, i) => { const k = clamp01((t - l.start) / l.dur), s = Math.max(1e-4, l.len * easeOutCubic(k)); m.compose(l.pos, l.q, v1.set(s, s, s)); leafMesh.setMatrixAt(i, m); });
+  leafMesh.instanceMatrix.needsUpdate = true;
+
+  flowers.forEach((f, i) => {
+    const bud = clamp01((t - f.bud) / 0.4), op = clamp01((t - f.open) / f.dur), s = Math.max(1e-4, f.s * (bud * 0.3 + 0.7 * easeOutCubic(smooth(op))));
+    m.compose(f.p, f.q, v1.set(s, s, s)); gypMesh.setMatrixAt(i, m);
+  });
+  gypMesh.instanceMatrix.needsUpdate = true;
+
+  roses.forEach((r, ri) => {
+    const bud = easeOutCubic(clamp01((t - r.budStart) / 0.8)), k = clamp01((t - r.openStart) / r.openDur);
+    const sc = Math.max(1e-4, r.s * bud * (0.55 + 0.45 * easeOutCubic(smooth(k))));
+    rm.compose(r.pos, r.q, v1.set(sc, sc, sc));
+    r.petals.forEach(p => {
+      const lk = clamp01((k - p.delay) / 0.55), ee = lk <= 0 ? 0 : lk >= 1 ? 1 : easeOutBack(lk, 0.5);
+      const al = p.aClose + (p.aOpen - p.aClose) * ee, rad = p.r0 * (0.5 + 0.5 * ee);
+      qa.setFromAxisAngle(X, al); q.copy(p.qY).multiply(qa);
+      pm.compose(v2.set(rad * Math.sin(p.phi), p.y0, rad * Math.cos(p.phi)), q, v1.set(p.w, p.h, 1));
+      m.multiplyMatrices(rm, pm); petalMesh.setMatrixAt(p.idx, m);
+    });
+    pm.compose(v2.set(0, -0.34, 0), q.identity(), v1.set(0.9, 0.7, 0.9)); m.multiplyMatrices(rm, pm); calyxMesh.setMatrixAt(ri, m);
+  });
+  petalMesh.instanceMatrix.needsUpdate = true; calyxMesh.instanceMatrix.needsUpdate = true;
+}
+
+function updateFloat(t) {
+  fly.forEach((p, i) => {
+    const age = t - p.born;
+    if (age <= 0) { m.compose(v1.set(0, -5, 0), q.identity(), v2.set(1e-4, 1e-4, 1e-4)); flyMesh.setMatrixAt(i, m); return; }
+    const la = age % p.life, ph = la / p.life, fade = smooth(clamp01(ph / 0.1)) * smooth(clamp01((1 - ph) / 0.1));
+    const th = p.th0 + p.w * age, rad = p.r0 + 0.25 * Math.sin(age * 0.5 + p.ph), y = p.y0 + p.vy * la + 0.05 * Math.sin(age * 1.7 + p.ph);
+    e.set(p.e0.x + age * p.sp.x, p.e0.y + age * p.sp.y, p.e0.z + age * p.sp.z); q.setFromEuler(e);
+    const s = Math.max(1e-4, fade * p.sz * 0.1);
+    m.compose(v1.set(Math.cos(th) * rad, y, Math.sin(th) * rad), q, v2.set(s * 0.75, s * 1.1, s * 1.0)); flyMesh.setMatrixAt(i, m);
+  });
+  flyMesh.instanceMatrix.needsUpdate = true;
+  const ramp = smooth(clamp01((t - 3.8) / 2.5));
+  dust.forEach((d, i) => {
+    const y = (d.y0 + d.v * t) % 3.8, a = d.a + d.w * t;
+    dustPos[i * 3] = Math.cos(a) * d.r + Math.sin(t * 0.5 + d.ph) * 0.05; dustPos[i * 3 + 1] = y; dustPos[i * 3 + 2] = Math.sin(a) * d.r;
+    const f = ramp * clamp01(y / 0.3) * clamp01((3.8 - y) / 0.8) * (0.55 + 0.45 * Math.sin(t * 2 + d.ph));
+    dustCol[i * 3] = f; dustCol[i * 3 + 1] = f * 0.8; dustCol[i * 3 + 2] = f * 0.45;
+  });
+  dustGeo.attributes.position.needsUpdate = true; dustGeo.attributes.color.needsUpdate = true;
+}
+
+const startOffset = parseFloat(new URLSearchParams(location.search).get('at')) || 0;   // ?at=5 jumps in at 5s (handy for testing)
+let t0 = performance.now() - startOffset * 1000, last = performance.now(), angle = 0, finalised = false;
+document.getElementById('replay').onclick = () => { t0 = performance.now(); last = t0; angle = 0; finalised = false; bouquet.rotation.y = 0; };
+
+renderer.setAnimationLoop(now => {
+  const dt = Math.min(0.1, Math.max(0, (now - last) / 1000)); last = now;
+  const t = Math.max(0, (now - t0) / 1000);
+  if (!finalised) { updateGrowth(t); if (t > BLOOM_END + 0.5) finalised = true; }
+  updateFloat(t);
+  angle += (Math.PI * 2 / SPIN_PERIOD) * smooth(clamp01((t - BLOOM_END) / 3)) * dt;   // slow 360° turn once fully open
+  bouquet.rotation.y = angle;
+  controls.update(); composer.render();
+});
+</script>
+</body>
+</html>
